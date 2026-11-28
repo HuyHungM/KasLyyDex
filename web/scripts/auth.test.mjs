@@ -8,9 +8,12 @@ const {
   AuthConfigurationError,
   authErrorResponse,
   getAuth,
+  googleLinkPlan,
+  passwordIdentity,
   setIdentityProvider,
 } = await import("../lib/auth/server.ts");
 const { cookieToken, createSessionToken, readSessionToken, SESSION_COOKIE } = await import("../lib/auth/session.ts");
+const { roleFromVerifiedAllowlist } = await import("../lib/validators.ts");
 const route = await import("../app/api/auth/[...path]/route.ts");
 
 const SECRET = "fixture-session-secret-with-at-least-32-chars";
@@ -69,6 +72,20 @@ afterEach(() => setIdentityProvider());
 
 test("a verified user maps into an AccountIdentity", () => {
   assert.deepEqual(identityFromVerifiedUser(fixtureUser), identity);
+});
+
+test("password identities are never verified", () => {
+  const identity = passwordIdentity("local:u", "reader@example.test", "Reader");
+  assert.equal(identity.emailVerified, false);
+});
+
+test("allowlisted password identity gets no admin", () => {
+  assert.equal(roleFromVerifiedAllowlist(passwordIdentity("local:u", "operator@example.test", null), ["operator@example.test"]), null);
+});
+
+test("google linking into a password account conflicts", () => {
+  assert.equal(googleLinkPlan({ googleSub: null, passwordHash: "hash" }, "sub-1"), "conflict");
+  assert.equal(googleLinkPlan({ googleSub: null, passwordHash: null }, "sub-1"), "link");
 });
 
 test("callback accepts Google credentials from hash or query", () => {

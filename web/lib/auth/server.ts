@@ -58,6 +58,20 @@ export function authErrorResponse(error: unknown): Response | null {
   return Response.json(errorEnvelope(error.code, error.message, details), { status: 503 });
 }
 
+// A password proves nothing about email ownership, so it never yields a verified identity.
+export function passwordIdentity(id: string, email: string, name: string | null): AccountIdentity {
+  return { id, email, emailVerified: false, name, image: null, sessionId: id };
+}
+
+// Never bind a Google subject onto a password row or a different Google row.
+export function googleLinkPlan(
+  existing: { googleSub: string | null; passwordHash: string | null },
+  sub: string,
+): "link" | "conflict" {
+  if (existing.googleSub && existing.googleSub !== sub) return "conflict";
+  return existing.passwordHash ? "conflict" : "link";
+}
+
 export type AuthConfig = { secret: string; clientId: string | null };
 
 // Tests inject this provider; production uses Worker bindings and D1 only.
@@ -132,9 +146,7 @@ const workerProvider: IdentityProvider = {
     if (!user?.passwordHash || !(await verifyPassword(password, user.passwordHash))) {
       throw new AuthRequestError(401, "INVALID_CREDENTIALS", "Invalid email or password.");
     }
-    const identity = identityFromVerifiedUser(user);
-    if (!identity) throw new AuthRequestError(401, "INVALID_CREDENTIALS", "Invalid email or password.");
-    return identity;
+    return passwordIdentity(user.id, user.email, user.name);
   },
   async signUp(email, password, name) {
     const normalized = email.trim().toLowerCase();
@@ -142,12 +154,9 @@ const workerProvider: IdentityProvider = {
       .where(eq(authUsers.email, normalized)).limit(1);
     if (existing.length > 0) throw new AuthRequestError(409, "EMAIL_IN_USE", "That email is already registered.");
     const id = `local:${crypto.randomUUID()}`;
-    const identity: AccountIdentity = {
-      id, email: normalized, emailVerified: true, name: name?.trim() || null,
-      image: null, sessionId: id,
-    };
+    const identity = passwordIdentity(id, normalized, name?.trim() || null);
     await getDatabase().insert(authUsers).values({
-      id, email: normalized, emailVerified: true, name: identity.name,
+      id, email: normalized, emailVerified: false, name: identity.name,
       passwordHash: await hashPassword(password),
     });
     return identity;
@@ -179,6 +188,9 @@ const workerProvider: IdentityProvider = {
     const id = `google:${sub}`;
     const byEmail = await db.select().from(authUsers).where(eq(authUsers.email, identity.email)).limit(1);
     if (byEmail[0]) {
+      if (googleLinkPlan(byEmail[0], sub) === "conflict") {
+        throw new AuthRequestError(409, "EMAIL_LINK_CONFLICT", "Sign in with the original method for this email.");
+      }
       await db.update(authUsers).set({ googleSub: sub, updatedAt: new Date() }).where(eq(authUsers.id, byEmail[0].id));
       return identityFromVerifiedUser({ ...byEmail[0], id: byEmail[0].id }) ?? identity;
     }
