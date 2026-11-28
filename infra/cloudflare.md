@@ -39,21 +39,30 @@ Worker. If it is absent, `/api/auth/callback` fails with structured
 closed without it. `RUST_CONTENT_API_ORIGIN` is the public URL of the Axum
 content service on Northflank.
 
-## Auth backfill and secret rotation (forward-only)
+## Auth backfill, stored-role cleanup and secret rotation (forward-only)
 
-After all gates are green and before deploying the Worker, apply this D1
-backfill to `kaslyydex`:
+Stored `user_roles` rows are the moderator/admin authority, so the
+`email_verified` backfill alone does not remove stored roles. After all gates
+are green and before deploying the Worker, apply both D1 operations to
+`kaslyydex`:
 
 ```sql
 UPDATE auth_users SET email_verified = 0 WHERE password_hash IS NOT NULL AND google_sub IS NULL;
+DELETE FROM user_roles WHERE user_id IN (SELECT id FROM auth_users WHERE password_hash IS NOT NULL AND google_sub IS NULL);
 ```
 
-This backfill removes admin from legacy password accounts (rows with a
-`password_hash` and no `google_sub`). Then rotate the Worker secret
-`SESSION_SECRET` (at least 32 characters): rotation signs out all users, so
-stale signed sessions with old admin claims stop working and everyone must sign
-in again. D1 statements auto-commit; neither operation has rollback semantics,
-and redeploying an older Worker version does not reverse either one.
+The backfill makes legacy password-only rows (a `password_hash` and no
+`google_sub`) unverified; the delete removes their stored admin/moderator rows.
+Legacy password-only admins/moderators lose stored roles and must sign in with a
+Google-verified allowlisted identity to regain allowlist-derived admin.
+
+Then rotate the Worker secret `SESSION_SECRET` (at least 32 characters):
+rotation signs out all users, so stale signed sessions with old admin claims
+stop working and everyone must sign in again. Before running
+`cf deploy --prebuilt --secrets-file .cloudflare/secrets.json`, put the rotated
+value in that file so the deploy does not restore the old secret. D1 statements
+auto-commit; none of these operations has rollback semantics, and redeploying an
+older Worker version does not reverse any of them.
 
 ## Verification
 

@@ -27,7 +27,7 @@
 - Google sign-in pre-hijack → Task 1 test asserts conflict for password-backed email.
 - Rejected rate-limited request over-counting → Task 3 test asserts no new `action_events` row.
 - Partial `completePost` retry double-awarding XP → Task 3 test asserts one XP event after retry.
-- Stale signed session retaining admin after backfill → Task 2 rotates `SESSION_SECRET` during rollout.
+- Stale signed session or stored `user_roles` row retaining admin after backfill → Task 2 deletes password-only stored roles and rotates `SESSION_SECRET` during rollout.
 
 ---
 
@@ -95,16 +95,17 @@ git commit -m "fix(auth): close admin bootstrap and google link escalation"
 - Consumes: deployed D1 database `kaslyydex`, Worker secret `SESSION_SECRET`.
 - Produces: documented forward-only operations:
   - `UPDATE auth_users SET email_verified = 0 WHERE password_hash IS NOT NULL AND google_sub IS NULL;`
+  - `DELETE FROM user_roles WHERE user_id IN (SELECT id FROM auth_users WHERE password_hash IS NOT NULL AND google_sub IS NULL);`
   - rotate Worker `SESSION_SECRET`.
 
 - [ ] **Step 1: Add release checklist steps to `infra/cloudflare.md` and `docs/WEB-STATUS.md`**
 
-State explicitly that backfill removes admin from legacy password accounts and secret rotation signs out all users.
+State explicitly that the `email_verified` backfill alone does not remove stored roles, that the stored-role delete removes moderator/admin authority from legacy password-only accounts, and that secret rotation signs out all users. Keep the consequence: legacy password-only admins/moderators lose stored roles and must use verified Google to regain allowlist-derived admin. Note that `.cloudflare/secrets.json` must contain the rotated secret before deploy.
 
-- [ ] **Step 2: Verify documentation contains both exact operations**
+- [ ] **Step 2: Verify documentation contains all three exact operations**
 
-Run: `rg "email_verified = 0|SESSION_SECRET" infra/cloudflare.md docs/WEB-STATUS.md`
-Expected: both operations present.
+Run: `rg "email_verified = 0|DELETE FROM user_roles|SESSION_SECRET" infra/cloudflare.md docs/WEB-STATUS.md`
+Expected: all operations present.
 
 - [ ] **Step 3: Commit**
 
@@ -215,12 +216,19 @@ Expected: all PASS.
 
 - [ ] **Step 3: Apply release operations**
 
-Apply the D1 backfill and rotate `SESSION_SECRET` via Worker secrets. Record actual D1 result and Worker version.
+Apply both D1 operations, then rotate `SESSION_SECRET` via Worker secrets:
+
+```sql
+UPDATE auth_users SET email_verified = 0 WHERE password_hash IS NOT NULL AND google_sub IS NULL;
+DELETE FROM user_roles WHERE user_id IN (SELECT id FROM auth_users WHERE password_hash IS NOT NULL AND google_sub IS NULL);
+```
+
+The backfill alone does not remove stored roles; the delete removes stored admin/moderator roles from password-only accounts. Ensure `.cloudflare/secrets.json` already contains the rotated `SESSION_SECRET` before the deploy. Record actual D1 results and Worker version.
 
 - [ ] **Step 4: Deploy**
 
 Run: `cf deploy --prebuilt --secrets-file .cloudflare/secrets.json --message "Release hardening"`
-Expected: complete with Worker version.
+Expected: complete with Worker version; the secrets file must not overwrite the rotation from Step 3.
 
 - [ ] **Step 5: Live smoke**
 

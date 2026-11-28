@@ -47,14 +47,16 @@ Out of scope:
 
 - `signUp` writes `emailVerified: false` and returns an unverified identity.
 - `roleFromVerifiedAllowlist` keeps its current contract: it requires `emailVerified: true`.
-- Allowlisted admin role requires a Google-verified identity. Password-only accounts never bootstrap admin.
+- Allowlisted admin role requires a Google-verified identity. Password-only accounts never bootstrap admin. Stored `user_roles` rows are a separate moderator/admin authority; changing `email_verified` alone does not revoke them.
 - Google sign-in:
   - Existing `googleSub` match returns that identity.
   - Existing email with `passwordHash` and no matching `googleSub` returns `409 EMAIL_LINK_CONFLICT`; it must not link automatically.
   - Existing verified Google row may be linked only when it has no password hash.
   - Otherwise a new Google row is inserted with `emailVerified: true`.
-- Release rollout backfills `auth_users`: `email_verified = 0` where `password_hash IS NOT NULL AND google_sub IS NULL`.
-- `SESSION_SECRET` is rotated during release so stale signed sessions with `emailVerified: true` cannot retain old admin claims. Consequence: all users must sign in again.
+- Release rollout backfills `auth_users`: `email_verified = 0` where `password_hash IS NOT NULL AND google_sub IS NULL`, then deletes stored roles for those same password-only rows:
+  `DELETE FROM user_roles WHERE user_id IN (SELECT id FROM auth_users WHERE password_hash IS NOT NULL AND google_sub IS NULL);`
+  The backfill alone does not remove admin/moderator authority because `user_roles` is the stored authority. Legacy password-only admins/moderators lose stored roles and must sign in with a Google-verified allowlisted identity to regain allowlist-derived admin.
+- `SESSION_SECRET` is rotated during release so stale signed sessions with `emailVerified: true` cannot retain old admin claims; `.cloudflare/secrets.json` must carry the rotated value so deploy does not restore the old one. Consequence: all users must sign in again.
 
 ### D1 correctness
 
@@ -112,11 +114,12 @@ Out of scope:
 4. Fix cache/origin + docs/config.
 5. Run all gates.
 6. Apply `email_verified` backfill to D1.
-7. Rotate `SESSION_SECRET` in Worker secrets.
-8. Deploy Worker.
-9. Live smoke and report actual Worker version.
+7. Delete stored `user_roles` rows for password-only accounts.
+8. Rotate `SESSION_SECRET` in Worker secrets and in `.cloudflare/secrets.json` used by deploy.
+9. Deploy Worker.
+10. Live smoke and report actual Worker version.
 
-No rollback is planned. Backfill and secret rotation are forward-only; users will be signed out.
+No rollback is planned. Backfill, stored-role deletion and secret rotation are forward-only; users will be signed out.
 
 ## Risks
 

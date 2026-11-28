@@ -172,22 +172,28 @@ Exact commands, counts and rulings are in
 - No deployment, push, merge or live provider verification was done. Live
   MangaDex catalog and ToS checks remain manual release gates.
 
-## Release checklist: auth backfill and secret rotation
+## Release checklist: backfill, stored-role cleanup and secret rotation
 
 Prerequisite: all gates are green; a live smoke pass is required after deploy.
-Both operations are forward-only: D1 auto-commits, and redeploying an older
-Worker version does not reverse either one.
+These operations are forward-only: D1 auto-commits, and redeploying an older
+Worker version does not reverse any of them.
 
-- [ ] After the gates pass and before the Worker deploy, run this D1 backfill on
-  `kaslyydex`:
+- [ ] After the gates pass and before the Worker deploy, run both D1 operations
+  on `kaslyydex`, in this order:
 
   ```sql
   UPDATE auth_users SET email_verified = 0 WHERE password_hash IS NOT NULL AND google_sub IS NULL;
+  DELETE FROM user_roles WHERE user_id IN (SELECT id FROM auth_users WHERE password_hash IS NOT NULL AND google_sub IS NULL);
   ```
 
-  This backfill removes admin from legacy password accounts (password hash,
-  no Google subject); admin requires a Google-verified allowlisted identity.
+  The backfill alone does not remove stored roles: `user_roles` is the
+  moderator/admin authority. The delete removes stored roles from legacy
+  password-only accounts (password hash, no Google subject). Legacy
+  password-only admins/moderators lose stored roles and must use verified Google
+  to regain allowlist-derived admin.
 
 - [ ] Rotate the Worker secret `SESSION_SECRET` (at least 32 characters), then
-  deploy. Rotating `SESSION_SECRET` signs out all users: stale sessions with
-  old admin claims stop working and everyone signs in again.
+  deploy. Ensure `.cloudflare/secrets.json` contains the rotated value before
+  `cf deploy --prebuilt --secrets-file .cloudflare/secrets.json`, or the deploy
+  overwrites the rotation. Rotating `SESSION_SECRET` signs out all users: stale
+  sessions with old admin claims stop working and everyone signs in again.
