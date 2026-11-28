@@ -1,5 +1,13 @@
 # TruyệnViệt · Kiểm tra bản web
 
+## Current release target
+
+The web app runs on Cloudflare Workers (vinext) with D1 through the `DB`
+binding. MangaDex is the only content source; the Northflank Axum service serves
+`/api/content/*` through `RUST_CONTENT_API_ORIGIN`. No Comick or Postgres runtime
+remains. Release requires all gates green and a live smoke pass after deploy;
+D1 auto-commits, so forward-only operations have no rollback semantics.
+
 ## Bản giao diện App Đọc Truyện
 
 - Trang chủ, danh mục, tìm kiếm nâng cao, bảng xếp hạng, tủ truyện và trang đọc đều nằm trong bản Leptos WASM.
@@ -111,7 +119,7 @@ measurements above. Full commands and counts are in
   local gates; local SQL tests run on a SQLite harness rather than an embedded
   Postgres engine.
 
-## Multi-source reading UX + final local gate (Task 10)
+## MangaDex-only reading UX + final local gate (Task 10)
 
 Exact commands, counts and rulings are in
 `docs/superpowers/sdd/kaslyydex-multi-source-ux/task-10-report.md`.
@@ -197,3 +205,8 @@ Worker version does not reverse any of them.
   `cf deploy --prebuilt --secrets-file .cloudflare/secrets.json`, or the deploy
   overwrites the rotation. Rotating `SESSION_SECRET` signs out all users: stale
   sessions with old admin claims stop working and everyone signs in again.
+
+- [ ] `.env.local` contains an unused live Neon credential. Rotate the Neon
+  password before release and delete the file only after explicit owner
+  confirmation. No credential value belongs in this document, and the Worker/D1
+  runtime does not read that file.

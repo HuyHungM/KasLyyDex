@@ -195,6 +195,23 @@ test("cross-origin auth mutations are rejected", async () => {
   assert.equal((await res.json()).error.code, "AUTH_REQUEST_REJECTED");
 });
 
+test("forwarded origin headers are accepted behind the Worker", async () => {
+  setIdentityProvider(configuredProvider());
+  const request = new Request("http://127.0.0.1:8787/api/auth/sign-in", {
+    method: "POST",
+    headers: {
+      origin: "https://example.test",
+      "x-forwarded-host": "example.test",
+      "x-forwarded-proto": "https",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ email: fixtureUser.email, password: "secret123" }),
+  });
+  const res = await route.POST(request, context("sign-in"));
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), sessionBody);
+});
+
 test("only GET and POST are allowed on the auth route", async () => {
   for (const method of ["PUT", "PATCH", "DELETE"]) {
     const request = new Request("https://example.test/api/auth/get-session", { method });

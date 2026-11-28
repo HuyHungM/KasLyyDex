@@ -10,6 +10,7 @@ import {
 import { clearSessionCookie, createSessionToken, setSessionCookie } from "@/lib/auth/session";
 import { errorEnvelope } from "@/lib/contracts";
 import { withObservedRoute } from "@/lib/observability";
+import { requireOrigin, ValidationError } from "@/lib/validators";
 
 type Context = { params: Promise<{ path: string[] }> };
 
@@ -35,20 +36,6 @@ function sessionResponse(identity: AccountIdentity | null) {
       }
       : null,
   });
-}
-
-function requireOrigin(request: Request): void {
-  const origin = request.headers.get("origin");
-  if (!origin) return;
-  let sameOrigin = false;
-  try {
-    sameOrigin = new URL(origin).origin === new URL(request.url).origin;
-  } catch {
-    sameOrigin = false;
-  }
-  if (!sameOrigin) {
-    throw new AuthRequestError(403, "AUTH_REQUEST_REJECTED", "Cross-origin auth requests are not allowed.");
-  }
 }
 
 type AuthInput =
@@ -131,6 +118,10 @@ async function handle(request: NextRequest, context: Context) {
       if (response) return response;
       if (error instanceof AuthRequestError) {
         return Response.json(errorEnvelope(error.code, error.message), { status: error.status });
+      }
+      // The shared origin validator uses ORIGIN_REJECTED; keep the auth contract.
+      if (error instanceof ValidationError && error.code === "ORIGIN_REJECTED") {
+        return Response.json(errorEnvelope("AUTH_REQUEST_REJECTED", error.message), { status: error.status });
       }
       throw error;
     }

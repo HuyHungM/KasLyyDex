@@ -207,7 +207,7 @@ test("Axum page URLs use /api/content/img and Next forwards the real image bytes
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("content-type"), "image/png");
   assert.equal(res.headers.get("cache-control"), "public, max-age=31536000, immutable");
-  assert.match(res.headers.get("netlify-vary") ?? "", /query=u/);
+  assert.equal(res.headers.get("netlify-vary"), null);
   assert.equal(res.headers.get("set-cookie"), null);
   assert.deepEqual(Buffer.from(await res.arrayBuffer()), PNG);
 });
@@ -218,7 +218,7 @@ test("legacy /api/img alias still forwards the same Axum bytes", async () => {
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("content-type"), "image/png");
   assert.equal(res.headers.get("cache-control"), "public, max-age=31536000, immutable");
-  assert.match(res.headers.get("netlify-vary") ?? "", /query=u/);
+  assert.equal(res.headers.get("netlify-vary"), null);
   assert.deepEqual(Buffer.from(await res.arrayBuffer()), PNG);
 });
 

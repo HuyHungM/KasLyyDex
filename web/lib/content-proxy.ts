@@ -107,10 +107,5 @@ export async function forwardGet(request: Request, target: URL): Promise<Respons
     const value = upstream.headers.get(name);
     if (value) responseHeaders.set(name, value);
   }
-  // The CDN cache key ignores `?u=`. Vary on it so each image gets its own
-  // edge entry instead of serving the first cover/page for every URL.
-  if (target.pathname === "/api/content/img" || target.pathname === "/api/img") {
-    responseHeaders.set("netlify-vary", "query=u");
-  }
   return new Response(upstream.body, { status: upstream.status, headers: responseHeaders });
 }

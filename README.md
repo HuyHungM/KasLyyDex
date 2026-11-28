@@ -6,8 +6,9 @@ thông qua dịch vụ Axum. Không cần API key MangaDex.
 ## Kiến trúc Phase 1–2
 
 ```
-web/            Next.js 16 App Router: UI, BFF, auth session, PostgreSQL/Drizzle
-crates/server   Axum: /api/content/*, proxy ảnh, cache, static legacy SPA
+web/            Next.js 16 App Router trên Cloudflare Workers (vinext): UI, BFF,
+                auth session worker-native, D1/Drizzle
+crates/server   Axum trên Northflank: /api/content/*, proxy ảnh, cache, static legacy SPA
 crates/core     MangaDex client, DNS, RAM/disk cache (dùng bởi Axum)
 crates/domain, contracts, reader-core, reader-wasm   contracts + WASM reader
 crates/ui       legacy Leptos SPA (giữ lại, fmt baseline chưa sửa)
@@ -18,21 +19,15 @@ MangaDex chỉ được gọi từ Axum. Browser gọi same-origin `/api/content
 không chuyển Cookie/Authorization tới Axum. Reader WASM được build từ Rust trước
 mỗi lần `next build`; glue và file `.wasm` sinh ra không được commit.
 
-## Nguồn dữ liệu và fallback
+## Nguồn dữ liệu
 
-- MangaDex là nguồn chính cho catalog, danh sách chapter và metadata. Comick là
-  fallback **theo từng chapter**: khi chapter MangaDex chỉ có `externalUrl`
-  (hoặc chapter không đọc được), Axum thử tìm chapter Comick cùng tựa theo tựa
-  đã normalize, rồi trả về metadata/page đã proxied. Chapter enum/ngoài tiêu chí
-  hoặc Comick lỗi vẫn giữ nguyên liên kết ngoài; catalog MangaDex không đổi.
-- Source hiển thị sau tiêu đề ở thẻ truyện, trang chi tiết, danh sách chapter và
-  thanh reader: `MangaDex` (mặc định cho DTO cũ/không có `source`) hoặc `Comick`.
-  ID chapter Comick có tiền tố `comick:`; tiến độ/XP gắn với source của chapter.
-- `COMICK_API_ORIGIN` là override local/test cho catalog Comick, mặc định
-  `https://api.comick.dev`; fixture dùng biến này để chạy offline. Không cần
-  API key/secret và không giá trị nào được commit. Việc xác minh live endpoint,
-  nội dung catalog và ToS của hai provider **vẫn là manual release gate** —
-  fixture local không thay thế được kiểm tra đó.
+- MangaDex là nguồn duy nhất cho catalog, chapter và metadata. Chapter chỉ có
+  `externalUrl` hoặc không đọc được giữ nguyên liên kết ngoài, không fallback
+  sang provider khác.
+- ID nội dung là UUID MangaDex; bộ lọc nguồn chỉ `all`/`mangadex` và nhãn nguồn
+  chỉ `MangaDex`. Không có runtime Comick hay Postgres.
+- Không cần API key MangaDex. Việc xác minh live catalog và ToS vẫn là manual
+  release gate — fixture local không thay thế được kiểm tra đó.
 
 ## Giao diện đọc
 
@@ -51,20 +46,20 @@ mỗi lần `next build`; glue và file `.wasm` sinh ra không được commit.
 
 ## Tìm kiếm nâng cao và xếp hạng
 
-- `/search` ("Khám phá") dùng chung dropdown cho `source` (`all`/`mangadex`/
-  `comick`), `lang` (`all`/`vi`/`en`) và `year` (1900…năm hiện tại + 1); các
+- `/search` ("Khám phá") dùng chung dropdown cho `source` (`all`/`mangadex`),
+  `lang` (`all`/`vi`/`en`) và `year` (1900…năm hiện tại + 1); các
   giá trị này nằm trong form GET và giữ nguyên `q`, `tags`, `status`, `sort`,
-  `page`. Axum gọi MangaDex và/hoặc Comick theo `source`, gộp ổn định theo
-  `sort` → source → title → id rồi cắt tối đa 24 kết quả/trang. Khi bộ lọc
+  `page`. Axum gọi MangaDex theo `source`, gộp ổn định theo
+  `sort` → title → id rồi cắt tối đa 24 kết quả/trang. Khi bộ lọc
   `lang`/`year` chỉ áp được ở local hoặc một provider lỗi, response có
   `partial: true` và UI hiện cảnh báo ngắn — không ngầm hiểu là kết quả đầy đủ.
 - Bốn nhóm thể loại (Thể loại chính / Chủ đề / Định dạng / Nội dung) nằm trong
   panel nâng cao của `/search`; chip ghi thẳng vào `tags` và có skeleton 4 nhóm
   lúc tải. Trang `/the-loai` cùng link điều hướng đã bị xóa ở bản Next; dùng
   `/search` thay thế.
-- Nguồn hiển thị thành badge trên góc ảnh bìa (`MangaDex`/`Comick`, nhãn truy
-  cập `Nguồn: <label>`) ở card, feed, top rank và trang chi tiết; tiêu đề không
-  còn hậu tố `(MangaDex)`/`(Comick)`.
+- Nguồn hiển thị thành badge `MangaDex` (nhãn truy cập `Nguồn: MangaDex`) trên
+  góc ảnh bìa ở card, feed, top rank và trang chi tiết; tiêu đề không có hậu tố
+  nguồn.
 - `/bxh` có route `loading.tsx` với 12 hàng skeleton khớp bảng xếp hạng và khung
   top 3 (`rank-top rank-1/2/3`) giữ kích thước khi đổi tab; shimmer vẫn nằm
   trong `prefers-reduced-motion`.
@@ -82,7 +77,7 @@ npm run lint
 cd ..
 cargo build -p server
 cd web
-npm run test:source       # 7 suite nguồn/fallback/UI/theme/dropdown/skeleton
+npm run test:source       # 7 suite nguồn/UI/theme/dropdown/skeleton
 npm run test:aggregate    # 28 aggregate test files (7 source + 5 new among them):
                           # search-contracts, search-source, advanced-search,
                           # source-badge, ranking-skeleton
@@ -90,7 +85,7 @@ npm run test:browser      # cần Edge local hoặc Playwright Chromium
 ```
 
 `test:source`, `test:aggregate` và `test:browser` có pretest build Axum
-(`cargo build -p server`) trước vì fixture content/fallback spawn binary đó;
+(`cargo build -p server`) trước vì fixture content spawn binary đó;
 chạy aggregate trước khi build server sẽ cho RED giả.
 
 Axum local: `cargo run -p server` (`PORT`, `DIST_DIR`, `CACHE_DIR`,
@@ -130,7 +125,7 @@ secret-pattern scan; `cargo fmt --check` scoped (`domain`, `contracts`,
 `cargo test --workspace`; build Axum `cargo build -p server`; `npm ci`;
 `build:wasm` → `build:web` → typecheck/lint; cài Playwright Chromium trước rồi
 aggregate tests — 28 aggregate test files (7 source + 5 new among them), gồm
-nguồn/fallback/UI/theme/dropdown/skeleton + search-contracts/search-source/
+nguồn/UI/theme/dropdown/skeleton + search-contracts/search-source/
 advanced-search/source-badge/ranking-skeleton; 2 suite mới dùng browser nên cần
 Chromium; server được build trước qua pretest; rồi browser suites; tracked-file
 whitespace/conflict-marker scan với baseline — không vacuous trên clean
@@ -141,9 +136,10 @@ checkout, nhưng 1130 finding đã commit trong
 finding mới vẫn fail.
 
 Full-workspace `cargo fmt --check` vẫn là baseline debt từ các file Leptos cũ;
-CI scoped như trên. Xem `infra/deployment.md` và `infra/cloudflare.md` cho runbook, migration/rollback
-cơ sở dữ liệu và các external gate chưa chạy.
-Live Comick/MangaDex provider verification và kiểm tra ToS vẫn là manual gate;
+CI scoped như trên. Xem `infra/deployment.md`, `infra/cloudflare.md` và
+`infra/northflank.md` cho runbook Worker/D1 + Axum trên Northflank và các external gate chưa chạy.
+Release chỉ khi mọi gate xanh và live smoke pass sau deploy; D1 auto-commit, không có rollback.
+Live MangaDex provider verification và kiểm tra ToS vẫn là manual gate;
 không có deploy/push/merge nào được thực hiện cho các thay đổi này.
 
 Observability: structured JSON logs có `correlationId`, redaction cho Cookie/
