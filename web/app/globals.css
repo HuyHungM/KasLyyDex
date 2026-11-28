@@ -68,6 +68,12 @@ button, select, summary { cursor: pointer; }
 button:disabled { cursor: default; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 ::selection { background: var(--solid); color: var(--solid-ink); }
+html { scrollbar-color: var(--line) var(--bg); scrollbar-width: thin; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: var(--bg); }
+::-webkit-scrollbar-thumb { background: var(--line); border: 2px solid var(--bg); border-radius: 999px; }
+::-webkit-scrollbar-thumb:hover { background: var(--accent); }
+::-webkit-scrollbar-corner { background: var(--bg); }
 
 .site-content { display: flex; flex-direction: column; min-width: 0; min-height: 100dvh; }
 .site-shell { padding-bottom: var(--tabs-height); }
@@ -226,7 +232,8 @@ button:disabled { cursor: default; }
 .live-mark { color: var(--accent); }
 .popular-section { margin: 0 0 28px; }
 .popular-section .panel-heading { padding: 0; border: 0; }
-.popular-rail, .continue-grid { display: grid; grid-auto-flow: column; gap: 13px; overflow-x: auto; overscroll-behavior-inline: contain; scroll-snap-type: x proximity; padding: 5px 3px 11px; scrollbar-width: thin; }
+.popular-rail, .continue-grid { display: grid; grid-auto-flow: column; gap: 13px; overflow-x: auto; overscroll-behavior-inline: contain; scroll-snap-type: x proximity; padding: 5px 3px 11px; scrollbar-width: thin; scrollbar-color: var(--line) var(--bg); }
+.popular-rail::-webkit-scrollbar, .continue-grid::-webkit-scrollbar { height: 8px; }
 .popular-rail { grid-auto-columns: clamp(122px, 27vw, 172px); }
 .popular-rail > *, .continue-grid > * { min-width: 0; scroll-snap-align: start; }
 .section { margin-bottom: 20px; }
