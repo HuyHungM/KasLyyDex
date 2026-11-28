@@ -78,7 +78,7 @@ test("migration owns only application and auth user tables", async () => {
   }
 });
 
-test("profiles accept opaque user ids and enforce uniqueness inside a transaction", async () => {
+test("profiles accept opaque user ids and enforce uniqueness (local harness rollback is not a D1 guarantee)", async () => {
   const { db } = await freshDatabase();
   try {
     const opaqueId = "google|not-a-uuid|opaque-123";
@@ -90,15 +90,17 @@ test("profiles accept opaque user ids and enforce uniqueness inside a transactio
       db.exec(`INSERT INTO profiles (user_id) VALUES ('${opaqueId}');`),
       /unique/i,
     );
+    // Local SQLite harness only: D1 auto-commits and no rollback is implied, so
+    // application invariants come from constraints and conditional writes.
     await assert.rejects(
       db.transaction(async (tx) => {
-        await tx.query("INSERT INTO profiles (user_id) VALUES (?)", ["rollback-user"]);
-        throw new Error("force rollback");
+        await tx.query("INSERT INTO profiles (user_id) VALUES (?)", ["harness-failure-user"]);
+        throw new Error("force failure");
       }),
-      /force rollback/,
+      /force failure/,
     );
-    const rolledBack = await db.query("SELECT user_id FROM profiles WHERE user_id = ?", ["rollback-user"]);
-    assert.equal(rolledBack.rows.length, 0);
+    const undone = await db.query("SELECT user_id FROM profiles WHERE user_id = ?", ["harness-failure-user"]);
+    assert.equal(undone.rows.length, 0);
   } finally {
     db.close();
   }

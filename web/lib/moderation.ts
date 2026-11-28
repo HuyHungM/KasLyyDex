@@ -67,9 +67,10 @@ export async function requireModerator(db: Db, userId: string): Promise<void> {
   }
 }
 
-/// Sliding window backed by SQL, not by a process-local Map. The xact advisory
-/// lock serialises concurrent requests for one user/action; a rejected request
-/// rolls its event back with the surrounding transaction.
+/// Sliding window backed by SQL, not by a process-local Map. D1 auto-commits:
+/// transaction control statements are no-ops and no rollback is implied, so an
+/// event is inserted only after admission. The count-then-insert gap can still
+/// over-admit under concurrency; this release does not serialise it.
 async function consumeRateLimit(
   db: Db,
   userId: string,
@@ -83,19 +84,19 @@ async function consumeRateLimit(
     eq(tables.actionEvents.action, action),
     sql`${tables.actionEvents.occurredAt} <= ${now - windowMs}`,
   ));
-  await db.insert(tables.actionEvents).values({
-    id: randomUUID(), userId, action, occurredAt: now,
-  });
   const rows = await db.select({ value: count() }).from(tables.actionEvents).where(and(
     eq(tables.actionEvents.userId, userId),
     eq(tables.actionEvents.action, action),
     gt(tables.actionEvents.occurredAt, now - windowMs),
   ));
-  if ((rows[0]?.value ?? 0) > max) {
+  if ((rows[0]?.value ?? 0) >= max) {
     throw new ServiceError(429, "RATE_LIMITED", action === "comment"
       ? "Too many comments. Try again shortly."
       : "Too many reports. Try again later.");
   }
+  await db.insert(tables.actionEvents).values({
+    id: randomUUID(), userId, action, occurredAt: now,
+  });
 }
 
 async function ensureThread(

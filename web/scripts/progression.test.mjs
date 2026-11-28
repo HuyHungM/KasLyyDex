@@ -34,6 +34,12 @@ async function migratedDb() {
   return { pg, db };
 }
 
+// Production D1 makes BEGIN/COMMIT/ROLLBACK no-ops. Passing the callback
+// through emulates that so a rejected write cannot hide behind harness rollback.
+function autoCommitDb(db) {
+  return Object.create(db, { transaction: { value: (work) => work(db) } });
+}
+
 function content(overrides = {}) {
   return {
     async chapterMetadata(id) {
@@ -59,7 +65,7 @@ function request(path, body, origin = "http://localhost") {
 
 function api(db, user, overrides = {}) {
   return apiModule.createProgressionApi({
-    db: () => db,
+    db: () => overrides.db ?? db,
     identity: async () => user,
     now: () => now,
     content: () => (overrides.content ?? content)(),
@@ -371,6 +377,28 @@ test("duplicate completions across sessions and languages never double XP", asyn
   }
 });
 
+test("rate-limited completions leave no action_events row under D1 auto-commit", async () => {
+  const { pg, db } = await migratedDb();
+  try {
+    const handler = api(db, realIdentity, { db: autoCommitDb(db) });
+    const session = await openSession(handler, realIdentity);
+    await validCoverage(handler, session.ticket);
+    now = T0 + 16_000;
+    for (let index = 0; index < 10; index += 1) {
+      const accepted = await json(await handler.completePost(request("/api/v1/progress/complete", { ticket: session.ticket })));
+      assert.equal(accepted.status, 200, `accept ${index + 1}: ${JSON.stringify(accepted.body)}`);
+    }
+    const denied = await json(await handler.completePost(request("/api/v1/progress/complete", { ticket: session.ticket })));
+    assert.equal(denied.status, 429);
+    assert.equal(denied.body.error.code, "RATE_LIMITED");
+    const events = await pg.query("select count(*)::int as n from action_events where action = 'reader_complete'");
+    assert.equal(events.rows[0].n, 10, "a rejected completion must not append a rate-limit event");
+  } finally {
+    now = T0;
+    await pg.close();
+  }
+});
+
 test("idempotent re-completion never overwrites the ordinary backward current page", async () => {
   const { pg, db } = await migratedDb();
   try {
@@ -478,7 +506,7 @@ test("concurrent completions of different chapters serialize profile totals and 
   }
 });
 
-test("injected failure rolls back completion, event, progress, profile and notification together", async () => {
+test("injected failure in the local harness still ends with one XP event after retry", async () => {
   const { pg, db } = await migratedDb();
   try {
     let fail = false;
@@ -492,11 +520,11 @@ test("injected failure rolls back completion, event, progress, profile and notif
     const failed = await json(await handler.completePost(request("/api/v1/progress/complete", { ticket: session.ticket })));
     assert.equal(failed.status, 500);
     assert.equal(failed.body.error.code, "INTERNAL_ERROR");
-    // Checkpoints were committed earlier as progressive evidence; only this
-    // completion transaction's writes must disappear together.
+    // The local SQLite harness really undoes the failed transaction; D1
+    // auto-commits, so this emptiness check is a harness property only.
     for (const table of ["reading_completions", "xp_events", "chapter_progress", "notifications"]) {
       const rows = await pg.query(`select count(*)::int as n from ${table}`);
-      assert.equal(rows.rows[0].n, 0, `${table} must be empty after rollback`);
+      assert.equal(rows.rows[0].n, 0, `${table} must be empty after the harness rollback`);
     }
     const checkpoints = await pg.query("select count(*)::int as n from reader_checkpoints");
     assert.equal(checkpoints.rows[0].n, 10);
@@ -506,6 +534,8 @@ test("injected failure rolls back completion, event, progress, profile and notif
     fail = false;
     const retry = await json(await handler.completePost(request("/api/v1/progress/complete", { ticket: session.ticket })));
     assert.equal(retry.body.awarded, true);
+    const events = await pg.query("select count(*)::int as n from xp_events where user_id = $1", [realIdentity.id]);
+    assert.equal(events.rows[0].n, 1, "the retry must not mint a second XP event");
     now = T0;
   } finally {
     await pg.close();

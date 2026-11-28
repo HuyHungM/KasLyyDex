@@ -36,6 +36,12 @@ async function migratedDb(files = MIGRATIONS) {
   return { pg, db };
 }
 
+// Production D1 makes BEGIN/COMMIT/ROLLBACK no-ops. Passing the callback
+// through emulates that so a rejected write cannot hide behind harness rollback.
+function autoCommitDb(db) {
+  return Object.create(db, { transaction: { value: (work) => work(db) } });
+}
+
 function identity(id = "google|opaque-reader", overrides = {}) {
   return {
     id,
@@ -85,7 +91,7 @@ function notificationContent(itemsOrGetter) {
 
 function api(db, user = null, overrides = {}) {
   return createCommunityApi({
-    db: () => db,
+    db: () => overrides.db ?? db,
     identity: async () => user,
     now: () => now,
     allowlist: overrides.allowlist ?? [],
@@ -443,6 +449,51 @@ test("durable SQL limits stop concurrent comments and hourly reports", async () 
       )));
     const reportSuccess = reportAttempts.filter((entry) => entry.status === "fulfilled" && entry.value.status === 201);
     assert.equal(reportSuccess.length, 10, "at most ten reports per hour per user");
+  } finally {
+    await pg.close();
+  }
+});
+
+test("rejected comments and reports leave no action_events row under D1 auto-commit", async () => {
+  const { pg, db } = await migratedDb();
+  try {
+    const handle = api(db, identity("opaque|poster"), { db: autoCommitDb(db) });
+    for (let index = 0; index < 5; index += 1) {
+      const created = await postComment(handle, {
+        targetType: "manga", targetId: "m1", body: `comment ${index}`,
+      }, `allowed-${index}`);
+      assert.equal(created.response.status, 201, JSON.stringify(created.payload));
+    }
+    const denied = await postComment(handle, {
+      targetType: "manga", targetId: "m1", body: "over limit",
+    }, "denied");
+    assert.equal(denied.response.status, 429);
+    assert.equal(denied.payload.error.code, "RATE_LIMITED");
+    let events = await pg.query("select count(*)::int as n from action_events where action = 'comment'");
+    assert.equal(events.rows[0].n, 5, "a rejected comment must not append a rate-limit event");
+
+    for (let index = 0; index < 12; index += 1) {
+      const owner = `opaque|author-${index}`;
+      await db.insert(schema.profiles).values({ userId: owner }).onConflictDoNothing();
+      await db.insert(schema.comments).values({
+        id: `report-c${index}`, userId: owner, targetType: "manga", targetId: "m1",
+        body: "reportable", spoiler: false, status: "visible",
+      });
+    }
+    const reporter = api(db, identity("opaque|reporter"), { db: autoCommitDb(db) });
+    const report = (index) => reporter.reportPost(
+      jsonRequest("/api/v1/reports", "POST", { commentId: `report-c${index}`, reason: `reason ${index}` }),
+      { id: "reporter" },
+    );
+    for (let index = 0; index < 10; index += 1) {
+      const created = await report(index);
+      assert.equal(created.status, 201);
+    }
+    const deniedReport = await report(10);
+    assert.equal(deniedReport.status, 429);
+    assert.equal((await deniedReport.json()).error.code, "RATE_LIMITED");
+    events = await pg.query("select count(*)::int as n from action_events where action = 'report'");
+    assert.equal(events.rows[0].n, 10, "a rejected report must not append a rate-limit event");
   } finally {
     await pg.close();
   }

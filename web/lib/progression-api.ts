@@ -140,8 +140,10 @@ function assertKeys(body: Record<string, unknown>, allowed: readonly string[]): 
   }
 }
 
-/// Sliding window in SQL with a transaction-scoped advisory lock: no
-/// process-local counters, and rejected requests roll back with the caller.
+/// Sliding window in SQL, not in process memory. D1 auto-commits: transaction
+/// control statements are no-ops and no rollback is implied, so an event is
+/// inserted only after admission. A concurrent count-then-insert race can still
+/// over-admit; this release does not serialise it.
 async function consumeRateLimit(
   db: Db,
   userId: string,
@@ -154,15 +156,15 @@ async function consumeRateLimit(
     eq(tables.actionEvents.action, action),
     sql`${tables.actionEvents.occurredAt} <= ${now - WINDOW_MS}`,
   ));
-  await db.insert(tables.actionEvents).values({ id: randomUUID(), userId, action, occurredAt: now });
   const rows = await db.select({ value: count() }).from(tables.actionEvents).where(and(
     eq(tables.actionEvents.userId, userId),
     eq(tables.actionEvents.action, action),
     gt(tables.actionEvents.occurredAt, now - WINDOW_MS),
   ));
-  if ((rows[0]?.value ?? 0) > max) {
+  if ((rows[0]?.value ?? 0) >= max) {
     throw new ServiceError(429, "RATE_LIMITED", "Too many reading requests. Try again shortly.");
   }
+  await db.insert(tables.actionEvents).values({ id: randomUUID(), userId, action, occurredAt: now });
 }
 
 type SessionRow = typeof tables.readerSessions.$inferSelect;
@@ -449,6 +451,7 @@ export function createProgressionApi(deps: ProgressionDeps) {
             .set({ level: consistentLevel, updatedAt: date(now) })
             .where(eq(tables.profiles.userId, user.id));
         }
+        // Test-only failure injection; D1 auto-commits, so this is not a commit barrier.
         await deps.hooks?.beforeCommit?.("complete");
         const snapshot = progressionForXp(totalXp);
         return privateJson({
