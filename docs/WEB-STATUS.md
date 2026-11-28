@@ -171,3 +171,23 @@ Exact commands, counts and rulings are in
   `git diff --check` all pass.
 - No deployment, push, merge or live provider verification was done. Live
   MangaDex catalog and ToS checks remain manual release gates.
+
+## Release checklist: auth backfill and secret rotation
+
+Prerequisite: all gates are green; a live smoke pass is required after deploy.
+Both operations are forward-only: D1 auto-commits, and redeploying an older
+Worker version does not reverse either one.
+
+- [ ] After the gates pass and before the Worker deploy, run this D1 backfill on
+  `kaslyydex`:
+
+  ```sql
+  UPDATE auth_users SET email_verified = 0 WHERE password_hash IS NOT NULL AND google_sub IS NULL;
+  ```
+
+  This backfill removes admin from legacy password accounts (password hash,
+  no Google subject); admin requires a Google-verified allowlisted identity.
+
+- [ ] Rotate the Worker secret `SESSION_SECRET` (at least 32 characters), then
+  deploy. Rotating `SESSION_SECRET` signs out all users: stale sessions with
+  old admin claims stop working and everyone signs in again.

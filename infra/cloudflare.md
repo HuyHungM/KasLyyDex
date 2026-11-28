@@ -39,6 +39,22 @@ Worker. If it is absent, `/api/auth/callback` fails with structured
 closed without it. `RUST_CONTENT_API_ORIGIN` is the public URL of the Axum
 content service on Northflank.
 
+## Auth backfill and secret rotation (forward-only)
+
+After all gates are green and before deploying the Worker, apply this D1
+backfill to `kaslyydex`:
+
+```sql
+UPDATE auth_users SET email_verified = 0 WHERE password_hash IS NOT NULL AND google_sub IS NULL;
+```
+
+This backfill removes admin from legacy password accounts (rows with a
+`password_hash` and no `google_sub`). Then rotate the Worker secret
+`SESSION_SECRET` (at least 32 characters): rotation signs out all users, so
+stale signed sessions with old admin claims stop working and everyone must sign
+in again. D1 statements auto-commit; neither operation has rollback semantics,
+and redeploying an older Worker version does not reverse either one.
+
 ## Verification
 
 ```bash
